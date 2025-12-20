@@ -92,7 +92,15 @@ current_timestamp = datetime.combine(selected_date, selected_time).replace(tzinf
 
 st.sidebar.header("显示选项")
 show_series = st.sidebar.checkbox("显示潮位时序图", value=True)
-series_range_hours = st.sidebar.slider("时序范围 (±小时)", 6, 48, 24, 6)
+series_time_range = st.sidebar.slider(
+    "时序范围 (小时)",
+    min_value=-24,
+    max_value=24,
+    value=(-6, 12),
+    step=1,
+    help="拖动滑块选择开始和结束时间（相对于查询时间，负数表示之前）"
+)
+series_start_hours, series_end_hours = series_time_range
 
 # --- State Management for Location ---
 if "lat" not in st.session_state:
@@ -255,35 +263,35 @@ with col_details:
                     # Use help tooltip for warnings
                     st.warning("⚠️ 查询存在异常，详情请查看历史记录")
 
-                # 2. Time Series Query (if enabled)
+                # 2. Time Series Query (if enabled and query successful without warnings)
+                # Only show time series chart if query is successful and has no warnings
+                has_warnings = bool(data.get("warnings"))
+                query_successful = height_val is not None and not has_warnings
+                
                 # #region agent log
-                debug_log("streamlit_app.py:240", "Time series query check", {"show_series": show_series, "height_val": height_val, "has_warnings": bool(data.get("warnings"))}, "D")
+                debug_log("streamlit_app.py:240", "Time series query check", {"show_series": show_series, "height_val": height_val, "has_warnings": has_warnings, "query_successful": query_successful}, "D")
                 # #endregion
-                if show_series:
+                
+                if show_series and query_successful:
                     timeout_seconds = 60  # Default timeout, will be updated based on times count
                     try:
                         times = []
-                        start = current_timestamp - timedelta(hours=series_range_hours)
-                        total_hours = series_range_hours * 2
+                        # Calculate start and end times based on the selected range
+                        start_time = current_timestamp + timedelta(hours=series_start_hours)
+                        end_time = current_timestamp + timedelta(hours=series_end_hours)
                         
-                        # Optimize: Limit to max 30 points for better performance
-                        # Use adaptive step size based on range
-                        max_points = 30
-                        step_hours = max(1, total_hours // max_points)
-                        if step_hours < 2 and total_hours > 24:
-                            step_hours = 2  # Minimum 2 hours for large ranges
+                        # Ensure start is before end
+                        if start_time > end_time:
+                            start_time, end_time = end_time, start_time
                         
-                        # Generate time points with step
-                        steps = (total_hours // step_hours) + 1
-                        for i in range(steps):
-                            times.append(_to_iso(start + timedelta(hours=i * step_hours)))
-                        
-                        # Limit to max_points
-                        if len(times) > max_points:
-                            times = times[:max_points]
+                        # Generate time points: one per hour
+                        current_time = start_time
+                        while current_time <= end_time:
+                            times.append(_to_iso(current_time))
+                            current_time += timedelta(hours=1)
                         
                         # #region agent log
-                        debug_log("streamlit_app.py:253", "Before batch request", {"times_count": len(times), "first_time": times[0] if times else None, "last_time": times[-1] if times else None, "api_url": api_url, "step_hours": step_hours}, "B")
+                        debug_log("streamlit_app.py:289", "Before batch request", {"times_count": len(times), "first_time": times[0] if times else None, "last_time": times[-1] if times else None, "api_url": api_url, "start_hours": series_start_hours, "end_hours": series_end_hours}, "B")
                         # #endregion
                         
                         # Increase timeout based on number of points
