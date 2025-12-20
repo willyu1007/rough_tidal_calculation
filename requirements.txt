@@ -1,0 +1,9 @@
+fastapi>=0.110
+uvicorn>=0.22
+xarray>=2024.1
+netCDF4>=1.6
+numpy>=1.26
+streamlit>=1.37.0
+requests>=2.31
+folium>=0.14.0
+streamlit-folium>=0.10.0
