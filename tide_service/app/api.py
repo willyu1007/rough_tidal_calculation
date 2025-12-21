@@ -4,7 +4,6 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Iterable
 from pathlib import Path
-from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from fastapi import FastAPI, HTTPException, Query
 from pydantic import BaseModel, Field
@@ -63,6 +62,13 @@ def _parse_constituents(value: str | None) -> Iterable[str] | None:
 
 
 def _build_response(lat: float, lon: float, dt: datetime, result) -> QueryResponse:
+    method_set = sorted(set(result.methods_used))
+    if not method_set:
+        spatial_method = "unknown"
+    elif len(method_set) == 1:
+        spatial_method = method_set[0]
+    else:
+        spatial_method = "mixed"
     return QueryResponse(
         lat=lat,
         lon=lon,
@@ -70,7 +76,8 @@ def _build_response(lat: float, lon: float, dt: datetime, result) -> QueryRespon
         height_m=result.height_m,
         components_used=result.components_used,
         method={
-            "spatial": "local_quadratic_on_complex",
+            "spatial": spatial_method,
+            "spatial_methods": method_set,
             "time": "harmonic_sum_fixed_freq",
             "epoch": settings.epoch_utc,
         },
@@ -123,47 +130,17 @@ def query_batch(body: BatchQueryRequest) -> list[QueryResponse]:
 
     if body.times:
         point = body.points[0]
-        
-        # Use parallel processing for better performance when there are many time points
-        if len(body.times) > 10:
-            def compute_single_time(time_str: str):
-                dt = parse_time(time_str)
-                result = engine.compute_height(
-                    lat=point.lat,
-                    lon=point.lon,
-                    timestamp=_utc_iso(dt),
-                    mode=body.mode,
-                    constituents=constituents,
-                )
-                return _build_response(point.lat, point.lon, dt, result)
-            
-            # Use ThreadPoolExecutor for parallel computation
-            # Limit to 8 workers to avoid overwhelming the system
-            with ThreadPoolExecutor(max_workers=min(8, len(body.times))) as executor:
-                future_to_time = {executor.submit(compute_single_time, time_str): time_str for time_str in body.times}
-                # Collect results in order
-                time_to_result = {}
-                for future in as_completed(future_to_time):
-                    time_str = future_to_time[future]
-                    try:
-                        time_to_result[time_str] = future.result()
-                    except Exception as e:
-                        raise HTTPException(status_code=500, detail=f"Error processing time {time_str}: {str(e)}")
-                
-                # Return results in original time order
-                results = [time_to_result[time_str] for time_str in body.times]
-        else:
-            # For small batches, use sequential processing (simpler and faster for small N)
-            for time_str in body.times:
-                dt = parse_time(time_str)
-                result = engine.compute_height(
-                    lat=point.lat,
-                    lon=point.lon,
-                    timestamp=_utc_iso(dt),
-                    mode=body.mode,
-                    constituents=constituents,
-                )
-                results.append(_build_response(point.lat, point.lon, dt, result))
+        results = []
+        series_results = engine.compute_series(
+            lat=point.lat,
+            lon=point.lon,
+            timestamps=body.times,
+            mode=body.mode,
+            constituents=constituents,
+        )
+        for time_str, result in zip(body.times, series_results):
+            dt = parse_time(time_str)
+            results.append(_build_response(point.lat, point.lon, dt, result))
         return results
 
     raise HTTPException(status_code=400, detail="time or times is required")
@@ -182,7 +159,7 @@ def update_config(body: ConfigRequest):
     try:
         new_path = Path(body.data_root)
         if not new_path.exists():
-             raise HTTPException(status_code=400, detail=f"Path does not exist: {body.data_root}")
+            raise HTTPException(status_code=400, detail=f"Path does not exist: {body.data_root}")
         
         # Create a new Settings instance with updated data_root
         # Since Settings is frozen, we use replace() to create a new instance
@@ -193,6 +170,8 @@ def update_config(body: ConfigRequest):
         engine = TideEngine(settings=settings, loader=loader, interpolator=interpolator)
         
         return {"status": "updated", "data_root": str(settings.data_root)}
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 

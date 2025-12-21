@@ -68,8 +68,10 @@ if st.sidebar.button("更新配置"):
 mode = st.sidebar.selectbox("计算模式", ["default", "main", "ocean_load"])
 
 st.sidebar.header("时间选择")
+# Capture a single timestamp for consistent defaults on each render.
+now = datetime.now(timezone.utc)
 # Time slider: Select date, then slide for time
-selected_date = st.sidebar.date_input("日期 (UTC)", value=datetime.now(timezone.utc).date())
+selected_date = st.sidebar.date_input("日期 (UTC)", value=now.date())
 
 # Slider for time (0-24h) in minutes
 # Custom formatting for slider to show readable time
@@ -81,7 +83,7 @@ def format_time(minutes):
 time_minutes = st.sidebar.select_slider(
     "时间 (UTC)",
     options=list(range(0, 24 * 60 + 1, 15)),
-    value=datetime.now(timezone.utc).hour * 60 + datetime.now(timezone.utc).minute - (datetime.now(timezone.utc).minute % 15),
+    value=now.hour * 60 + now.minute - (now.minute % 15),
     format_func=format_time,
     help="拖动选择时间"
 )
@@ -148,10 +150,12 @@ with col_map:
             icon_color = "gray"
         elif item.get("warnings"):
             icon_color = "orange"
-            
+        
+        height_display = item.get("height_m")
+        height_label = "N/A" if height_display is None else f"{height_display:.2f}m"
         folium.Marker(
             [item['lat'], item['lon']],
-            popup=f"历史记录 #{idx+1}: {item.get('height_m', 0.0):.2f}m @ {item.get('time_utc', 'N/A')}",
+            popup=f"历史记录 #{idx+1}: {height_label} @ {item.get('time_utc', 'N/A')}",
             tooltip=f"历史记录 #{idx+1}",
             icon=folium.Icon(color=icon_color, icon="cloud")
         ).add_to(m)
@@ -243,7 +247,7 @@ with col_details:
                     "lat": st.session_state.lat,
                     "lon": st.session_state.lon,
                     "time_utc": data['time_utc'],
-                    "height_m": height_val if height_val is not None else 0.0, # Default to 0 for plotting if None
+                    "height_m": height_val,
                     "warnings": data.get("warnings", []),
                     "success": True,
                     "details": data
@@ -332,7 +336,7 @@ with col_details:
                         
                         df_chart = pd.DataFrame({
                             "时间 (UTC)": [datetime.fromisoformat(item["time_utc"].replace("Z", "+00:00")) for item in series_data],
-                            "潮位 (m)": [item["height_m"] if item["height_m"] is not None else 0.0 for item in series_data]
+                            "潮位 (m)": [item["height_m"] for item in series_data]
                         })
                         
                         # #region agent log
@@ -466,10 +470,16 @@ with col_details:
                         st.markdown(f"**:{status_color}[{status_label}]**", help=help_text)
                         
                         # Info text
-                        st.caption(f"📍 {item['lat']:.4f}, {item['lon']:.4f} | 🕒 {item.get('time_utc', 'N/A').split('T')[-1].replace('Z','')}")
-                        
+                        st.caption(
+                            f"📍 {item['lat']:.4f}, {item['lon']:.4f} | 🕒 {item.get('time_utc', 'N/A').split('T')[-1].replace('Z','')}"
+                        )
+
                         if item.get("success", True):
-                            st.markdown(f"**🌊 {item.get('height_m', 0.0):.3f} m**")
+                            height_display = item.get("height_m")
+                            if height_display is None:
+                                st.markdown("**🌊 N/A**")
+                            else:
+                                st.markdown(f"**🌊 {height_display:.3f} m**")
                     
                     with col_actions:
                         # Buttons stacked or side-by-side?

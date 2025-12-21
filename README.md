@@ -8,16 +8,33 @@ python -m pip install -r requirements.txt
 ```
 
 ## 2. 数据准备
+
+### 2.1 下载数据
+EOT20 数据可以从以下地址下载：
+
+**数据下载地址**：https://www.seanoe.org/data/00683/79489/
+
+下载后解压，数据文件为 NetCDF 格式（.nc），包含 17 个分潮的 ocean 和 load 数据。
+
+### 2.2 数据目录结构
 将 EOT20 数据放置为以下结构（推荐）：
 ```
 <DATA_ROOT>/
   ocean_tides/
     M2_ocean_eot20.nc
+    S2_ocean_eot20.nc
+    K1_ocean_eot20.nc
+    O1_ocean_eot20.nc
     ...
   load_tides/
     M2_load_eot20.nc
+    S2_load_eot20.nc
+    K1_load_eot20.nc
+    O1_load_eot20.nc
     ...
 ```
+
+**注意**：EOT20 模型提供 17 个分潮：2N2, J1, K1, K2, M2, M4, MF, MM, N2, O1, P1, Q1, S1, S2, SA, SSA, T2。建议至少下载主要的 4 个分潮（M2, S2, K1, O1）以获得基本的潮位估算能力。
 
 ## 3. 环境配置
 复制示例配置并按需修改：

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Iterable
+from typing import Iterable, Sequence
 import numpy as np
 
 from .config import Settings
@@ -22,6 +22,7 @@ def parse_time(value: str) -> datetime:
 class TideResult:
     height_m: float | None
     components_used: list[str]
+    methods_used: list[str]
     warnings: list[str]
 
 
@@ -58,8 +59,9 @@ class TideEngine:
 
     def _interpolate_constituent(
         self, constituent: str, lat: float, lon: float, include_load: bool
-    ) -> tuple[complex | None, list[str]]:
+    ) -> tuple[complex | None, list[str], list[str]]:
         warnings: list[str] = []
+        methods: list[str] = []
         z_total: complex | None = None
         try:
             ocean_grid = self.loader.load_grid(constituent, "ocean")
@@ -67,6 +69,7 @@ class TideEngine:
             warnings.extend(result.warnings)
             if result.value is not None:
                 z_total = result.value
+                methods.append(result.method)
         except FileNotFoundError:
             warnings.append(f"missing_ocean:{constituent}")
 
@@ -77,10 +80,11 @@ class TideEngine:
                 warnings.extend(result.warnings)
                 if result.value is not None:
                     z_total = (z_total or 0.0) + result.value
+                    methods.append(result.method)
             except FileNotFoundError:
                 warnings.append(f"missing_load:{constituent}")
 
-        return z_total, warnings
+        return z_total, warnings, methods
 
     def compute_height(
         self,
@@ -98,22 +102,85 @@ class TideEngine:
 
         total = 0.0
         used: list[str] = []
+        methods_used: list[str] = []
         for constituent in selected:
             freq = self.settings.frequencies_rad_per_sec.get(constituent.upper())
             if freq is None:
                 warnings.append(f"missing_frequency:{constituent}")
                 continue
-            z, interp_warnings = self._interpolate_constituent(constituent, lat, lon, include_load)
+            z, interp_warnings, interp_methods = self._interpolate_constituent(
+                constituent, lat, lon, include_load
+            )
             warnings.extend(interp_warnings)
             if z is None or not np.isfinite(z):
                 warnings.append(f"missing_data:{constituent}")
                 continue
             total += float(np.real(z * np.exp(1j * freq * t_seconds)))
             used.append(constituent.upper())
+            methods_used.extend(interp_methods)
 
         if not used:
             warnings.append("no_valid_components")
-            return TideResult(height_m=None, components_used=[], warnings=warnings)
+            return TideResult(height_m=None, components_used=[], methods_used=[], warnings=warnings)
 
-        return TideResult(height_m=total, components_used=used, warnings=warnings)
+        return TideResult(height_m=total, components_used=used, methods_used=methods_used, warnings=warnings)
 
+    def compute_series(
+        self,
+        lat: float,
+        lon: float,
+        timestamps: Sequence[str],
+        mode: str | None = "default",
+        constituents: Iterable[str] | None = None,
+    ) -> list[TideResult]:
+        warnings: list[str] = []
+        selected, include_load, mode_warnings = self._resolve_constituents(mode, constituents)
+        warnings.extend(mode_warnings)
+        if not timestamps:
+            return []
+
+        t_seconds = np.array([(parse_time(ts) - self.epoch).total_seconds() for ts in timestamps])
+
+        used: list[str] = []
+        methods_used: list[str] = []
+        z_values: list[complex] = []
+        freq_values: list[float] = []
+        for constituent in selected:
+            freq = self.settings.frequencies_rad_per_sec.get(constituent.upper())
+            if freq is None:
+                warnings.append(f"missing_frequency:{constituent}")
+                continue
+            z, interp_warnings, interp_methods = self._interpolate_constituent(
+                constituent, lat, lon, include_load
+            )
+            warnings.extend(interp_warnings)
+            if z is None or not np.isfinite(z):
+                warnings.append(f"missing_data:{constituent}")
+                continue
+            used.append(constituent.upper())
+            methods_used.extend(interp_methods)
+            z_values.append(z)
+            freq_values.append(freq)
+
+        if not used:
+            warnings.append("no_valid_components")
+            return [
+                TideResult(height_m=None, components_used=[], methods_used=[], warnings=warnings)
+                for _ in timestamps
+            ]
+
+        z_array = np.array(z_values, dtype=np.complex128)
+        freq_array = np.array(freq_values, dtype=float)
+        phase = freq_array[:, None] * t_seconds[None, :]
+        contribution = np.real(z_array[:, None] * np.exp(1j * phase))
+        heights = contribution.sum(axis=0)
+
+        return [
+            TideResult(
+                height_m=float(height),
+                components_used=used,
+                methods_used=methods_used,
+                warnings=warnings,
+            )
+            for height in heights
+        ]
