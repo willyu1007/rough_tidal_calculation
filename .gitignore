@@ -208,7 +208,8 @@ __marimo__/
 
 # Tide service data
 tide_service/data/
-data/
+data/load_tides
+data/ocean_tides
 ocean_tides/
 load_tides/
 
