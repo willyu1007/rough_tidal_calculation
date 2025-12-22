@@ -10,26 +10,56 @@ import os
 import json
 import altair as alt
 
-# Debug logging helper
-def debug_log(location, message, data, hypothesis_id=None):
-    try:
-        log_entry = {
-            "sessionId": "debug-session",
-            "runId": "run1",
-            "hypothesisId": hypothesis_id,
-            "location": location,
-            "message": message,
-            "data": data,
-            "timestamp": int(datetime.now().timestamp() * 1000)
-        }
-        with open("/Volumes/DataDisk/Project/tmp/rough_tidal_calculation/.cursor/debug.log", "a", encoding="utf-8") as f:
-            f.write(json.dumps(log_entry, ensure_ascii=False) + "\n")
-    except:
-        pass
-
 st.set_page_config(page_title="全球潮汐查询服务", layout="wide")
 
 st.title("全球潮汐查询服务")
+
+# --- Warning mapping helpers ---
+def _format_warning(w: str) -> str:
+    if w == "no_valid_components":
+        return "无可用分潮：请检查数据目录与文件名是否正确"
+    if w == "interpolation_failed":
+        return "插值失败：当前经纬度超出数据范围或数据缺失"
+    if w.startswith("missing_frequency:"):
+        return f"分潮周期参数缺失: {w.split(':', 1)[1]}"
+    if w.startswith("missing_ocean:"):
+        return f"ocean 数据缺失: {w.split(':', 1)[1]}"
+    if w.startswith("missing_load:"):
+        return f"load 数据缺失: {w.split(':', 1)[1]}"
+    if w.startswith("missing_data:"):
+        return f"分潮数据不完整: {w.split(':', 1)[1]}"
+    if w.startswith("unknown_mode:"):
+        return f"模式未识别: {w.split(':', 1)[1]}"
+    if w.startswith("interpolation_fallback:"):
+        return f"插值降级: {w.split(':', 1)[1]}"
+    if w.startswith("interpolation_expanded_window:"):
+        return f"插值窗口扩展: {w.split(':', 1)[1]}"
+    return w
+
+def _summarize_warnings(warnings: list[str]) -> str:
+    if not warnings:
+        return ""
+    if "no_valid_components" in warnings:
+        # 获取当前配置的数据目录
+        try:
+            api_url = st.session_state.get("api_url", "http://localhost:8000")
+            resp = requests.get(f"{api_url}/config", timeout=2)
+            if resp.status_code == 200:
+                config = resp.json()
+                data_root = config.get("data_root", "")
+                ocean_dir = config.get("ocean_dir") or f"{data_root}/ocean_tides"
+                load_dir = config.get("load_dir") or f"{data_root}/load_tides"
+                return f"无有效分潮。请检查数据目录：\n- Ocean: {ocean_dir}\n- Load: {load_dir}\n确保目录存在且包含 .nc 格式的潮汐数据文件。"
+        except:
+            pass
+        return "无有效分潮，请检查数据目录和文件。确保数据目录存在且包含 .nc 格式的潮汐数据文件。"
+    if any(w.startswith("missing_ocean:") or w.startswith("missing_load:") for w in warnings):
+        return "有分潮文件缺失，请检查数据目录"
+    if any(w.startswith("missing_data:") for w in warnings):
+        return "有分潮数据不完整，结果可能为 N/A"
+    if any(w == "interpolation_failed" for w in warnings):
+        return "插值失败，请尝试其他地点"
+    return "有异常，请查看详细原因"
 
 # --- Sidebar Controls ---
 st.sidebar.header("配置")
@@ -264,17 +294,16 @@ with col_details:
                     st.metric("潮位高度", "N/A", delta_color="off")
                 
                 if data.get("warnings"):
-                    # Use help tooltip for warnings
-                    st.warning("⚠️ 查询存在异常，详情请查看历史记录")
+                    warning_summary = _summarize_warnings(data.get("warnings", []))
+                    st.warning(f"⚠️ {warning_summary}")
+                    with st.expander("查看详细异常"):
+                        for w in data.get("warnings", []):
+                            st.write(f"- {_format_warning(w)}")
 
                 # 2. Time Series Query (if enabled and query successful without warnings)
                 # Only show time series chart if query is successful and has no warnings
                 has_warnings = bool(data.get("warnings"))
                 query_successful = height_val is not None and not has_warnings
-                
-                # #region agent log
-                debug_log("streamlit_app.py:240", "Time series query check", {"show_series": show_series, "height_val": height_val, "has_warnings": has_warnings, "query_successful": query_successful}, "D")
-                # #endregion
                 
                 if show_series and query_successful:
                     timeout_seconds = 60  # Default timeout, will be updated based on times count
@@ -294,10 +323,6 @@ with col_details:
                             times.append(_to_iso(current_time))
                             current_time += timedelta(hours=1)
                         
-                        # #region agent log
-                        debug_log("streamlit_app.py:289", "Before batch request", {"times_count": len(times), "first_time": times[0] if times else None, "last_time": times[-1] if times else None, "api_url": api_url, "start_hours": series_start_hours, "end_hours": series_end_hours}, "B")
-                        # #endregion
-                        
                         # Increase timeout based on number of points
                         timeout_seconds = max(30, len(times) * 1.5)
                         
@@ -315,38 +340,12 @@ with col_details:
                         resp_batch.raise_for_status()
                         series_data = resp_batch.json()
                         
-                        # #region agent log
-                        debug_log("streamlit_app.py:263", "After batch response", {"response_status": resp_batch.status_code, "data_count": len(series_data), "first_item": series_data[0] if series_data else None, "sample_heights": [item.get("height_m") for item in series_data[:5]]}, "A")
-                        # #endregion
-                        
-                        # #region agent log
-                        parsed_times = []
-                        parsed_heights = []
-                        for idx, item in enumerate(series_data):
-                            try:
-                                time_str = item["time_utc"].replace("Z", "+00:00")
-                                parsed_time = datetime.fromisoformat(time_str)
-                                parsed_times.append(parsed_time)
-                                parsed_heights.append(item["height_m"])
-                            except Exception as parse_err:
-                                debug_log("streamlit_app.py:268", "Time parsing error", {"index": idx, "time_utc": item.get("time_utc"), "error": str(parse_err)}, "C")
-                                raise
-                        debug_log("streamlit_app.py:275", "Before DataFrame creation", {"parsed_count": len(parsed_times), "none_count": sum(1 for h in parsed_heights if h is None), "sample_heights": parsed_heights[:5]}, "A")
-                        # #endregion
-                        
                         df_chart = pd.DataFrame({
                             "时间 (UTC)": [datetime.fromisoformat(item["time_utc"].replace("Z", "+00:00")) for item in series_data],
                             "潮位 (m)": [item["height_m"] for item in series_data]
                         })
                         
-                        # #region agent log
-                        debug_log("streamlit_app.py:280", "After DataFrame creation", {"df_shape": df_chart.shape, "df_columns": list(df_chart.columns), "df_empty": df_chart.empty, "null_count": df_chart["潮位 (m)"].isna().sum()}, "E")
-                        # #endregion
-                        
                         st.subheader("时序图")
-                        # #region agent log
-                        debug_log("streamlit_app.py:283", "Before chart render", {"df_size": len(df_chart)}, "E")
-                        # #endregion
                         
                         # Create wave-style chart with Altair
                         # Base chart for the tide curve (smooth wave)
@@ -405,23 +404,11 @@ with col_details:
                         )
                         
                         st.altair_chart(chart, use_container_width=True)
-                        # #region agent log
-                        debug_log("streamlit_app.py:340", "After chart render", {}, "E")
-                        # #endregion
                     except requests.exceptions.Timeout as e:
-                        # #region agent log
-                        debug_log("streamlit_app.py:287", "Time series timeout", {"error_type": type(e).__name__, "error_message": str(e), "timeout_seconds": timeout_seconds if 'timeout_seconds' in locals() else 20}, "B")
-                        # #endregion
                         st.warning(f"时序图查询超时（请求时间过长）。请尝试减少时序范围或稍后重试。")
                     except requests.exceptions.RequestException as e:
-                        # #region agent log
-                        debug_log("streamlit_app.py:291", "Time series request exception", {"error_type": type(e).__name__, "error_message": str(e)}, "A")
-                        # #endregion
                         st.warning(f"时序图查询失败: {e}")
                     except Exception as e:
-                        # #region agent log
-                        debug_log("streamlit_app.py:295", "Time series exception", {"error_type": type(e).__name__, "error_message": str(e), "traceback": str(e.__traceback__) if hasattr(e, "__traceback__") else None}, "A")
-                        # #endregion
                         st.warning(f"时序图查询失败: {e}")
 
             except requests.exceptions.RequestException as e:
@@ -465,7 +452,7 @@ with col_details:
                         elif item.get("warnings"):
                             status_label = "⚠️ 查询异常"
                             status_color = "orange"
-                            help_text = f"警告: {', '.join(item['warnings'])}"
+                            help_text = _summarize_warnings(item.get("warnings", []))
                         
                         st.markdown(f"**:{status_color}[{status_label}]**", help=help_text)
                         
@@ -480,6 +467,10 @@ with col_details:
                                 st.markdown("**🌊 N/A**")
                             else:
                                 st.markdown(f"**🌊 {height_display:.3f} m**")
+                            if item.get("warnings"):
+                                with st.expander("查看异常详情"):
+                                    for w in item.get("warnings", []):
+                                        st.write(f"- {_format_warning(w)}")
                     
                     with col_actions:
                         # Buttons stacked or side-by-side?

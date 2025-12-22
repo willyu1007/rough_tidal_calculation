@@ -51,6 +51,26 @@ def _default_data_root() -> Path:
     return Path(__file__).resolve().parents[2] / "data"
 
 
+def _load_env_file(path: Path) -> dict[str, str]:
+    if not path.exists():
+        return {}
+    values: dict[str, str] = {}
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        value = value.strip()
+        if (value.startswith('"') and value.endswith('"')) or (
+            value.startswith("'") and value.endswith("'")
+        ):
+            value = value[1:-1]
+        if key:
+            values[key] = value
+    return values
+
+
 @dataclass(frozen=True)
 class Settings:
     data_root: Path = field(default_factory=_default_data_root)
@@ -67,14 +87,20 @@ class Settings:
 
     @classmethod
     def from_env(cls) -> "Settings":
-        data_root = Path(os.getenv("DATA_ROOT", str(_default_data_root())))
-        ocean_dir = os.getenv("OCEAN_DIR")
-        load_dir = os.getenv("LOAD_DIR")
-        phase_unit = os.getenv("PHASE_UNIT", "degrees")
-        phase_sign = int(os.getenv("PHASE_SIGN", "1"))
-        interp_window = int(os.getenv("INTERP_WINDOW", "4"))
-        max_window = int(os.getenv("MAX_WINDOW", "8"))
-        epoch_utc = os.getenv("EPOCH_UTC", "2000-01-01T00:00:00Z")
+        env_path = Path(__file__).resolve().parents[2] / "config" / ".env"
+        env_file = _load_env_file(env_path)
+
+        def _get(name: str, default: str | None = None) -> str | None:
+            return os.getenv(name) or env_file.get(name) or default
+
+        data_root = Path(_get("DATA_ROOT", str(_default_data_root())))
+        ocean_dir = _get("OCEAN_DIR")
+        load_dir = _get("LOAD_DIR")
+        phase_unit = _get("PHASE_UNIT", "degrees")
+        phase_sign = int(_get("PHASE_SIGN", "1") or "1")
+        interp_window = int(_get("INTERP_WINDOW", "4") or "4")
+        max_window = int(_get("MAX_WINDOW", "8") or "8")
+        epoch_utc = _get("EPOCH_UTC", "2000-01-01T00:00:00Z")
         return cls(
             data_root=data_root,
             ocean_dir=Path(ocean_dir) if ocean_dir else None,
